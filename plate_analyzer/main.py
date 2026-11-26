@@ -1,17 +1,3 @@
-import os
-import time
-
-# Ограничиваем количество потоков для математических библиотек
-os.environ["OMP_NUM_THREADS"] = "4"
-os.environ["MKL_NUM_THREADS"] = "4"
-os.environ["OPENBLAS_NUM_THREADS"] = "4"
-os.environ["VECLIB_MAXIMUM_THREADS"] = "4"
-os.environ["NUMEXPR_NUM_THREADS"] = "4"
-
-import torch
-
-torch.set_num_threads(6)
-
 from pathlib import Path
 import re
 
@@ -21,6 +7,7 @@ from rapidocr import RapidOCR
 from ocr.recognizer import OCRRecognizer
 from recognition.belarus import BelarusClassifier
 from recognition.russia.classifier import RussiaClassifier
+from recognition.kazakhstan_ugrozhaet_nam_bombardirovkoy.classifier import KazakhstanClassifier
 from recognition.belarus.temporary_detector import TemporaryPlateDetector
 from recognition.common.plate_background_detector import PlateBackgroundDetector
 from recognition.common.plate_detector import PlateDetector
@@ -42,123 +29,27 @@ IMAGE_EXTENSIONS = {
 # БЕЛОРУССКИЕ МАСКИ ДЛЯ СТРОГОЙ ВАЛИДАЦИИ
 # =========================================================
 BY_PLATE_MASKS = [
-    # 1. СТАРЫЕ ФОРМАТЫ
-    r"^\d{4}[ABCEHIKMOPTX]{2}$",
-    r"^\d{4}[ABCEHIKMOPTX]{3}$",
-    r"^[ABCEHIKMOPTX]{2}\d{4}$",
-    r"^[ABCEHIKMOPTX]\d{4}[ABCEHIKMOPTX]$",
-    r"^[ABCEHIKMOPTX]\d{5}$",
+    # 1. СТАРЫЕ ФОРМАТЫ (Строгий порядок: как на фото, без переворотов!)
+    r"^\d{4}[ABCEHIKMOPTX]{2}$",  # 4 цифры + 2 буквы (например, 1423 ВС)
+    r"^\d{4}[ABCEHIKMOPTX]{3}$",  # 4 цифры + 3 буквы
+    r"^[ABCEHIKMOPTX]{2}\d{4}$",  # 2 буквы + 4 цифры (например, ВС1423)
+    r"^[ABCEHIKMOPTX]\d{4}[ABCEHIKMOPTX]$",  # Буква + 4 цифры + буква
+    r"^[ABCEHIKMOPTX]\d{5}$",  # Буква + 5 цифр
 
-    # 2. Спецформаты
-    r"^\d{4}(BN|BT|GS|GK|MO|MG|MH|MI|TK|EK|ME)$",
-    r"^[1-8](TAX|TBX|TEX)\d{4}$",
-    r"^[1-8][ABCEHIKMOPTX]{3}\d{4}$",
-    r"^(CD|CC)\d{4}[1-8]$",
+    # 2. Спецформаты высшего приоритета (Полиция, такси, дип)
+    r"^\d{4}(BN|BT|GS|GK|MO|MG|MH|MI|TK|EK|ME)$",  # Полиция
+    r"^[1-8](TAX|TBX|TEX)\d{4}$",  # Такси
+    r"^[1-8][ABCEHIKMOPTX]{3}\d{4}$",  # Транзит
+    r"^(CD|CC)\d{4}[1-8]$",  # Дипломаты
 
     # 3. Современные стандартные
-    r"^\d{4}[ABCEHIKMOPTX]{2}[1-8]$",
-    r"^[ABCEHIKMOPTX]{2}\d{4}[1-8]$",
-    r"^[ABCEHIKMOPTX]\d{4}[ABCEHIKMOPTX][1-8]$",
-    r"^E\d{3}[ABCEHIKMOPTX]{2}[1-8]$",
-    r"^[ABCEHIKMOPTX]{2}E\d{3}[1-8]$",
-    r"^[ABCEHIKMOPTX]{2}\d{4}[ \-]?0$",
+    r"^\d{4}[ABCEHIKMOPTX]{2}[1-8]$",  # Пассажирский
+    r"^[ABCEHIKMOPTX]{2}\d{4}[1-8]$",  # Грузовой
+    r"^[ABCEHIKMOPTX]\d{4}[ABCEHIKMOPTX][1-8]$",  # Прицеп
+    r"^E\d{3}[ABCEHIKMOPTX]{2}[1-8]$",  # Электро
+    r"^[ABCEHIKMOPTX]{2}E\d{3}[1-8]$",  # Электро грузовой
+    r"^[ABCEHIKMOPTX]{2}\d{4}[ \-]?0$",  # Военные (строго с нулем на конце)
 ]
-
-# =========================================================
-# МЕЖДУНАРОДНЫЕ ПРЕФИКСЫ (РЕШЕНИЕ КОЛЛИЗИЙ С ОДИНАКОВЫМИ МАСКАМИ)
-# =========================================================
-COUNTRY_PREFIXES = { #попытка разделить литовские и новые молдавские номера формата ABC123 (неудачная)
-    "MD": {"code": "MD", "name": "Молдова"},
-    "KZ": {"code": "KZ", "name": "Казахстан"},
-    "BY": {"code": "BY", "name": "Беларусь"},
-    "RU": {"code": "RU", "name": "Россия"},
-    "RUS": {"code": "RUS", "name": "Россия"},
-    "LT": {"code": "LT", "name": "Литва"},
-}
-
-
-def parse_plate_with_prefix(raw_text: str): #попытка разделить литовские и новые молдавские номера формата ABC123 (неудачная)
-    """
-    Пытается найти код страны в начале строки (например, 'MDABC123' -> 'MD' и 'ABC123').
-    """
-    cleaned = re.sub(r"[^A-Z0-9]", "", raw_text.upper())
-
-    # Проверяем длинные префиксы первыми (например, 'RUS' раньше, чем 'RU')
-    for prefix in sorted(COUNTRY_PREFIXES.keys(), key=len, reverse=True):
-        if cleaned.startswith(prefix):
-            pure_number = cleaned[len(prefix):]
-            country_info = COUNTRY_PREFIXES[prefix]
-            return {
-                "country_code": country_info["code"],
-                "country": country_info["name"],
-                "number": pure_number,
-                "has_explicit_prefix": True
-            }
-
-    return {
-        "country_code": None,
-        "country": None,
-        "number": cleaned,
-        "has_explicit_prefix": False
-    }
-
-
-def detect_country_from_blue_strip(plate_crop, ocr_instance) -> str: #попытка разделить литовские и новые молдавские номера формата ABC123 (неудачная)
-    """
-    Вырезает левую полосу пластины (синий блок с кодом страны)
-    и отдельно распознает текст на ней для разделения одинаковых масок (MD vs LT).
-    """
-    if plate_crop is None or plate_crop.size == 0:
-        return None
-
-    h, w = plate_crop.shape[:2]
-    # Левая синяя полоса обычно занимает первые 15-20% ширины пластины
-    strip_width = int(w * 0.18)
-    left_strip = plate_crop[:, :strip_width]
-
-    # Увеличиваем полосу для четкого распознавания мелкого шрифта (MD, LT)
-    enlarged_strip = cv2.resize(left_strip, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
-
-    # Запускаем OCR локально на левом крае
-    strip_detections = ocr_instance._run_ocr(enlarged_strip)
-    if not strip_detections:
-        strip_detections = ocr_instance._run_ocr(left_strip)
-
-    for det in strip_detections:
-        text = clean_and_normalize_ocr_text(det.get("text", ""))
-        for prefix in ["MD", "LT", "KZ", "BY", "RUS", "RU"]:
-            if prefix in text:
-                return prefix
-
-    return None
-
-# =========================================================
-# ЛЕГКИЕ СТРУКТУРНЫЕ ШАБЛОНЫ (ПЛАН Б) сюда надо добавлять маски номеров разных стран, чтобы они в статистике так же учитывались. ещё нужно добавить код страны в словарь COUNTRY_CODES в файле normalizer.py
-# =========================================================
-
-INTERNATIONAL_PATTERNS = {
-    "MD": {
-        "country": "Молдова",
-        "patterns": [
-            r"^[A-Z]{3}\d{3}$",           # Новые молдавские: 3 буквы + 3 цифры
-            r"^[A-Z]{1,2}[A-Z]{2}\d{3}$", # Старые молдавские
-        ]
-    },
-    "LT": {
-        "country": "Литва",
-        "patterns": [
-            r"^[A-Z]{3}\d{3}$",           # Стандартные литовские: 3 буквы + 3 цифры (например, ABC 123)
-            r"^[A-Z]{2}\d{3}$",           # Прицепы и спецформаты
-        ]
-    },
-    "KZ": {
-        "country": "Казахстан",
-        "patterns": [
-            r"^\d{3}[A-Z]{2,3}\d{2}$",   # 3 цифры + 2 или 3 буквы + 2 цифры региона
-            r"^[A-Z]\d{3}[A-Z]{3}$",     # Старые казахские форматы
-        ]
-    }
-}
 
 
 def clean_and_normalize_ocr_text(text: str) -> str:
@@ -247,6 +138,22 @@ def find_best_valid_detection(all_variants):
     return None
 
 
+# =========================================================
+# БЕЛОРУССКИЕ РЕГИОНЫ ДЛЯ ОТЧЁТА
+# =========================================================
+BELARUS_REGIONS_MAP = {
+    "0": "Военные / Спецтранспорт",
+    "1": "Брестская область",
+    "2": "Витебская область",
+    "3": "Гомельская область",
+    "4": "Гродненская область",
+    "5": "Минская область",
+    "6": "Могилёвская область",
+    "7": "г. Минск",
+    "8": "г. Минск (доп. / МАЗ)"
+}
+
+
 def print_general_report(db: PlateDatabase):
     stats = db.get_statistics()
 
@@ -261,6 +168,7 @@ def print_general_report(db: PlateDatabase):
 
     print("\n📍 Распределение по регионам (РФ и Беларусь):")
 
+    # Оставляем в отчёте по регионам только Россию и Беларусь
     filtered_regions = [
         r for r in stats["regions"]
         if r.get('country_code') in ("BY", "RU")
@@ -270,10 +178,10 @@ def print_general_report(db: PlateDatabase):
         print("  (Нет данных по регионам)")
     else:
         for reg in filtered_regions:
-            c_code = reg.get('country_code', 'N/A')
-            r_code = reg.get('region_code') or "N/A"
-            r_name = reg.get('region') or "Не указан"
-            count = reg.get('count', 0)
+            c_code = reg.get("country_code") or "N/A"
+            r_code = reg.get("region_code") or reg.get("code") or "N/A"
+            r_name = reg.get("region") or reg.get("region_name") or "Не указан"
+            count = reg.get("count", 0)
             print(f"  [{c_code}] Регион {r_code} ({r_name}): {count} шт.")
 
     print("=" * 55)
@@ -291,8 +199,16 @@ def main():
     debug_ocr = RapidOCR()
     background_detector = PlateBackgroundDetector()
     temporary_detector = TemporaryPlateDetector()
+    '''
+    БОрис, это тебе
+    тут будешь прописывать классификаторы стран, которые создаются в папке recognition. 
+    в папке recognition нужно создать папку с названием страны, которую будешь классифицировать, в ней __init__.py и файл classifier, в котором делаешь всё,
+    что считаешь нужным. и ещё в recognition/normalizer.py в словаре COUNTRY_CODES пишешь код страны как ключ и название страны как значение. давай, пошуршал
+    на 361 строке маршрутизатор, его эрогенные зоны тоже надо будет пощекотать
+    '''
     belarus_classifier = BelarusClassifier()
     russia_classifier = RussiaClassifier()
+    kazakhstan_classifier = KazakhstanClassifier()
 
     if not IMAGES_DIR.exists():
         print(f"Папка с изображениями не найдена: {IMAGES_DIR}")
@@ -424,7 +340,7 @@ def main():
             print(f"TEMPORARY: {bool(temporary_result)}")
 
             # -------------------------------------------------
-            # NORMALIZER & ROUTING
+            # NORMALIZER
             # -------------------------------------------------
             normalized = normalize_detections(detections)
 
@@ -435,75 +351,88 @@ def main():
                 processed_count += 1
                 continue
 
-            raw_number = normalized["number"]
-            print(f"Нормализованный текст: {raw_number}")
+            country_code = normalized["country_code"]
+            print(f"Номер: {normalized['number']}")
+            print(f"Страна: {normalized['country']}")
+            print(f"Код страны: {country_code}")
 
             result = None
 
-            # ЭТАП 1: Проверка на явный префикс страны
-            parsed_info = parse_plate_with_prefix(raw_number) #попытка разделить литовские и новые молдавские номера формата ABC123 (неудачная)
+            '''
+            это маршрутизатор, тут будешь ориентировать программу, к какой стране отнести тот или иной номер по маске, ну нейронка, думаю, справится.
+            типа кидаешь всё с "if country_code == "RU":" до "if kz_candidate and kz_candidate.get("type") != "unknown": result = kz_candidate" и 
+            просишь, чтобы сделала маршрутизатор по аналогии с тем, что есть
+            '''
 
-            if parsed_info["has_explicit_prefix"]:
-                country_code = parsed_info["country_code"]
-                number = parsed_info["number"]
-                result = {
-                    "number": number,
-                    "country_code": country_code,
-                    "country": parsed_info["country"],
-                    "type": "standard",
-                    "region_code": None,
-                    "region": f"Страна: {parsed_info['country']} (по префиксу)"
-                }
-                print(f"[PREFIX DETECTOR] Обнаружен явный код страны: {country_code}, номер: {number}")
+            if country_code == "RU":
+                result = russia_classifier.classify(
+                    number=normalized["number"],
+                    country_code="RU",
+                    plate_color=plate_color,
+                    vehicle_type=None,
+                    image=plate_crop,
+                    detections=detections,
+                    word_results=word_results,
+                )
+            elif country_code == "KZ":
+                result = kazakhstan_classifier.classify(
+                    number=normalized["number"],
+                    country_code="KZ",
+                    plate_color=plate_color,
+                    vehicle_type=None,
+                    image=plate_crop,
+                    detections=detections,
+                    word_results=word_results,
+                )
             else:
-                # ЭТАП 2: Эвристика по количеству блоков OCR (Разделение Молдовы и Литвы) #попытка разделить литовские и новые молдавские номера формата ABC123 (неудачная)
-                matched_foreign = False
-                valid_raw_texts = [d.get("text", "") for d in detections if d.get("text")]
+                result = belarus_classifier.classify(
+                    number=normalized["number"],
+                    country_code=country_code or "BY",
+                    temporary_detected=(
+                        temporary_result.get("detected", False)
+                        if temporary_result
+                        else False
+                    ),
+                    plate_color=plate_color,
+                    vehicle_type=None,
+                    image=plate_crop,
+                    detections=detections,
+                    word_results=word_results,
+                )
 
-                if len(valid_raw_texts) >= 2:
-                    combined_check = clean_and_normalize_ocr_text("".join(valid_raw_texts))
-                    if re.fullmatch(r"^[A-Z]{3}\d{3}$", combined_check):
-                        result = {
-                            "number": combined_check,
-                            "country_code": "MD",
-                            "country": "Молдова",
-                            "type": "standard",
-                            "region_code": None,
-                            "region": "Страна: Молдова (по разделителю блоков)"
-                        }
-                        matched_foreign = True
-                        print("[HEURISTIC] Обнаружен разделитель блоков -> Определена Молдова")
+                if not result or result.get("type") == "unknown":
+                    ru_candidate = russia_classifier.classify(
+                        number=normalized["number"],
+                        country_code="RU",
+                        plate_color=plate_color,
+                        vehicle_type=None,
+                        image=plate_crop,
+                        detections=detections,
+                        word_results=word_results,
+                    )
+                    if ru_candidate and ru_candidate.get("type") != "unknown":
+                        result = ru_candidate
 
-                # ЭТАП 3: Проверка по остальным шаблонам (Казахстан и др.)
-                if not matched_foreign:
-                    for code, info in INTERNATIONAL_PATTERNS.items():
-                        if any(re.fullmatch(pattern, raw_number) for pattern in info["patterns"]):
-                            result = {
-                                "number": raw_number,
-                                "country_code": code,
-                                "country": info["country"],
-                                "type": "standard",
-                                "region_code": None,
-                                "region": f"Страна: {info['country']}"
-                            }
-                            matched_foreign = True
-                            break
-
-                # ЭТАП 4: Если не иностранный — отдаем в классификаторы РФ и РБ
-                if not matched_foreign:
-                    result = belarus_classifier.classify(number=raw_number)
-                    if not result or result.get("type") == "unknown":
-                        result = russia_classifier.classify(number=raw_number, country_code="RU")
+                if not result or result.get("type") == "unknown":
+                    kz_candidate = kazakhstan_classifier.classify(
+                        number=normalized["number"],
+                        country_code="KZ",
+                        plate_color=plate_color,
+                        vehicle_type=None,
+                        image=plate_crop,
+                        detections=detections,
+                        word_results=word_results,
+                    )
+                    if kz_candidate and kz_candidate.get("type") != "unknown":
+                        result = kz_candidate
 
             if not result or result.get("type") == "unknown":
-                print("Не удалось определить страну и тип номера.")
+                print("Номер не соответствует известному формату.")
                 db.mark_file_processed(source_path, status="done")
                 processed_count += 1
                 continue
-
             print(f"\n=== CLASSIFICATION RESULT ===")
             print(f"Номер: {result['number']}")
-            print(f"Страна: {result.get('country', 'Не указана')}")
             print(f"Тип: {result['type']}")
             print(f"Регион: {result.get('region', 'Не указан')}")
 
@@ -535,8 +464,6 @@ def main():
 
     # Вывод общей универсальной статистики
     print_general_report(db)
-
-    time.sleep(0.03)
 
 
 if __name__ == "__main__":

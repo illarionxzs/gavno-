@@ -2,3 +2,4 @@
 __pycache__/
 plate_analyzer/results/
 .idea/
+plate_analyzer/data/
