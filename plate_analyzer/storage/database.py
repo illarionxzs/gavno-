@@ -198,6 +198,10 @@ class PlateDatabase:
                 "SELECT COUNT(*) AS count FROM vehicles"
             ).fetchone()["count"]
 
+            observations_total = connection.execute(
+                "SELECT COUNT(*) AS count FROM observations"
+            ).fetchone()["count"]
+
             countries = connection.execute(
                 """
                 SELECT country, country_code, COUNT(*) AS count
@@ -209,20 +213,219 @@ class PlateDatabase:
 
             regions = connection.execute(
                 """
-                SELECT country, country_code, region, COUNT(*) AS count
+                SELECT country, country_code, region, region_code,
+                       COUNT(*) AS count
                 FROM vehicles
-                WHERE country_code IN ('BY', 'RU')
-                  AND region IS NOT NULL
-                GROUP BY country, country_code, region
+                WHERE region IS NOT NULL
+                GROUP BY country, country_code, region, region_code
                 ORDER BY country, count DESC, region
                 """
             ).fetchall()
 
+            vehicle_types = connection.execute(
+                """
+                SELECT vehicle_type, COUNT(*) AS count
+                FROM vehicles
+                GROUP BY vehicle_type
+                ORDER BY count DESC, vehicle_type
+                """
+            ).fetchall()
+
+            last_seen = connection.execute(
+                "SELECT MAX(last_seen) AS last_seen FROM vehicles"
+            ).fetchone()["last_seen"]
+
         return {
             "total_unique_vehicles": total,
+            "total_observations": observations_total,
             "countries": [dict(row) for row in countries],
             "regions": [dict(row) for row in regions],
+            "vehicle_types": [dict(row) for row in vehicle_types],
+            "last_seen": last_seen,
         }
+
+    # =========================================================
+    # ПРОСМОТР БАЗЫ
+    # =========================================================
+
+    def get_vehicles(
+            self,
+            search=None,
+            country_code=None,
+            vehicle_type=None,
+            limit=500,
+            offset=0,
+    ):
+        """
+        Возвращает список автомобилей для таблицы базы данных.
+
+        search ищет по номеру, стране и региону.
+        """
+        conditions = []
+        params = []
+
+        if search:
+            query = f"%{str(search).strip()}%"
+            conditions.append(
+                "(v.number LIKE ? OR v.country LIKE ? OR "
+                "v.region LIKE ? OR v.region_code LIKE ?)"
+            )
+            params.extend([query, query, query, query])
+
+        if country_code:
+            conditions.append("v.country_code = ?")
+            params.append(country_code)
+
+        if vehicle_type:
+            conditions.append("v.vehicle_type = ?")
+            params.append(vehicle_type)
+
+        where = (
+            "WHERE " + " AND ".join(conditions)
+            if conditions
+            else ""
+        )
+
+        with self._connect() as connection:
+            total = connection.execute(
+                f"SELECT COUNT(*) AS count FROM vehicles v {where}",
+                params,
+            ).fetchone()["count"]
+
+            rows = connection.execute(
+                f"""
+                SELECT v.*,
+                       COUNT(o.id) AS observations_count
+                FROM vehicles v
+                LEFT JOIN observations o ON o.vehicle_id = v.id
+                {where}
+                GROUP BY v.id
+                ORDER BY v.last_seen DESC, v.id DESC
+                LIMIT ? OFFSET ?
+                """,
+                [*params, int(limit), int(offset)],
+            ).fetchall()
+
+        return {
+            "items": [dict(row) for row in rows],
+            "total": total,
+        }
+
+    def get_vehicle(self, vehicle_id):
+        with self._connect() as connection:
+            vehicle = connection.execute(
+                "SELECT * FROM vehicles WHERE id = ?",
+                (vehicle_id,),
+            ).fetchone()
+
+            if vehicle is None:
+                return None
+
+            observations = connection.execute(
+                """
+                SELECT *
+                FROM observations
+                WHERE vehicle_id = ?
+                ORDER BY observed_at DESC, id DESC
+                """,
+                (vehicle_id,),
+            ).fetchall()
+
+        data = dict(vehicle)
+        data["observations"] = [dict(row) for row in observations]
+        return data
+
+    def delete_vehicle(self, vehicle_id):
+        with self._connect() as connection:
+            connection.execute(
+                "DELETE FROM observations WHERE vehicle_id = ?",
+                (vehicle_id,),
+            )
+            connection.execute(
+                "DELETE FROM vehicles WHERE id = ?",
+                (vehicle_id,),
+            )
+
+    # =========================================================
+    # ОЧИСТКА И ЭКСПОРТ
+    # =========================================================
+
+    def get_database_summary(self):
+        with self._connect() as connection:
+            vehicles = connection.execute(
+                "SELECT COUNT(*) AS count FROM vehicles"
+            ).fetchone()["count"]
+
+            observations = connection.execute(
+                "SELECT COUNT(*) AS count FROM observations"
+            ).fetchone()["count"]
+
+            processed_files = connection.execute(
+                "SELECT COUNT(*) AS count FROM processed_files"
+            ).fetchone()["count"]
+
+        return {
+            "vehicles": vehicles,
+            "observations": observations,
+            "processed_files": processed_files,
+        }
+
+    def clear_database(self):
+        """Полностью очищает базу: машины, наблюдения и историю файлов."""
+        summary = self.get_database_summary()
+
+        with self._connect() as connection:
+            connection.execute("DELETE FROM observations")
+            connection.execute("DELETE FROM vehicles")
+            connection.execute("DELETE FROM processed_files")
+            try:
+                connection.execute(
+                    "DELETE FROM sqlite_sequence "
+                    "WHERE name IN ('vehicles', 'observations')"
+                )
+            except sqlite3.OperationalError:
+                pass
+
+        return summary
+
+    def export_vehicles_csv(self, csv_path):
+        import csv
+
+        data = self.get_vehicles(limit=1_000_000)
+
+        with open(csv_path, "w", encoding="utf-8-sig", newline="") as file:
+            writer = csv.writer(file, delimiter=";")
+            writer.writerow([
+                "ID",
+                "Номер",
+                "Страна",
+                "Код страны",
+                "Тип",
+                "Регион",
+                "Код региона",
+                "Первый раз",
+                "Последний раз",
+                "Наблюдений",
+            ])
+
+            for vehicle in data["items"]:
+                writer.writerow([
+                    vehicle["id"],
+                    vehicle["number"],
+                    vehicle["country"],
+                    vehicle["country_code"],
+                    vehicle["vehicle_type"],
+                    vehicle["region"],
+                    vehicle["region_code"],
+                    vehicle["first_seen"],
+                    vehicle["last_seen"],
+                    vehicle["observations_count"],
+                ])
+
+        return len(data["items"])
+
+    def get_database_path(self):
+        return self.db_path
 
     def get_belarus_regions_statistics(self):
         """

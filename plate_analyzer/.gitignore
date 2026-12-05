@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+data/*.db
+data/*.sqlite
+data/*.db-journal
+
+results/
+screenshot*.png
+shot_crop.png
+data_seed_tmp.py
+
+.idea/
+.vscode/
+.DS_Store

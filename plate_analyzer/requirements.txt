@@ -1,0 +1,10 @@
+# Библиотеки, необходимые для распознавания номеров.
+# Устанавливайте в виртуальное окружение Python 3.12–3.14:
+#   py -3.12 -m venv .venv
+#   .venv\Scripts\pip install -r requirements.txt
+
+rapidocr>=3.10,<4
+onnxruntime>=1.20
+ultralytics>=8.3,<9
+opencv-python>=4.10
+numpy>=2.0
