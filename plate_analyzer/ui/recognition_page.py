@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import queue
 import threading
+import time
 import tkinter as tk
+import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from processing.analyzer import (
+    STATUS_CANCELLED,
     STATUS_ERROR,
     STATUS_NO_PLATE,
     STATUS_RECOGNIZED,
@@ -37,6 +40,7 @@ STATUS_STYLE = {
     STATUS_RECOGNIZED: ("Распознан", COLORS["success"], COLORS["success_soft"]),
     STATUS_NO_PLATE: ("Номер не найден", COLORS["warning"], COLORS["warning_soft"]),
     STATUS_UNRECOGNIZED: ("Не распознан", COLORS["muted"], COLORS["surface_sunken"]),
+    STATUS_CANCELLED: ("Остановлено", COLORS["muted"], COLORS["surface_sunken"]),
     STATUS_ERROR: ("Ошибка", COLORS["danger"], COLORS["danger_soft"]),
 }
 
@@ -52,6 +56,8 @@ class RecognitionPage(tk.Frame):
         self._queue: queue.Queue = queue.Queue()
         self._preview_photo = None
         self._worker = None
+        self._poll_job = None
+        self._polling = False
         self._processed_ok = 0
         self._processed_total = 0
         self._recognized_session = 0
@@ -150,6 +156,7 @@ class RecognitionPage(tk.Frame):
         self.queue_tree.tag_configure("done", foreground=COLORS["success"])
         self.queue_tree.tag_configure("error", foreground=COLORS["danger"])
         self.queue_tree.tag_configure("skip", foreground=COLORS["muted"])
+        self.queue_tree.tag_configure("cancelled", foreground=COLORS["muted"])
 
         # --- настройки ------------------------------------------------
         options = tk.Frame(card.body, bg=COLORS["surface"])
@@ -348,6 +355,7 @@ class RecognitionPage(tk.Frame):
         self.results_tree.tag_configure("recognized", foreground=COLORS["success"])
         self.results_tree.tag_configure("no_plate", foreground=COLORS["warning"])
         self.results_tree.tag_configure("unrecognized", foreground=COLORS["muted"])
+        self.results_tree.tag_configure("cancelled", foreground=COLORS["muted"])
         self.results_tree.tag_configure("error", foreground=COLORS["danger"])
 
     # =================================================================
@@ -475,20 +483,25 @@ class RecognitionPage(tk.Frame):
 
         files = list(self.files)
         skip_processed = bool(self.skip_processed.get())
+        self._polling = True
         self._worker = threading.Thread(
             target=self._worker_loop,
             args=(files, skip_processed),
             daemon=True,
         )
         self._worker.start()
-        self.after(80, self._poll_queue)
+        if self._poll_job is None:
+            self._poll_job = self.after(60, self._poll_queue)
 
     def stop(self):
         if not self.is_running:
             return
         self._stop_event.set()
-        self.stage_label.configure(text="Останавливаемся после текущего файла…")
+        self.stage_label.configure(
+            text="Останавливаемся… завершаем текущий шаг распознавания."
+        )
         self.stop_button.set_enabled(False)
+        self.start_button.set_enabled(False)
 
     def _worker_loop(self, files, skip_processed):
         db = self.app.db
@@ -500,6 +513,20 @@ class RecognitionPage(tk.Frame):
 
         recognized = 0
         saved = 0
+        cancelled = 0
+        last_log_time = 0.0
+
+        def log(message):
+            nonlocal last_log_time
+            now = time.monotonic()
+            # Не заваливаем Tk-поток сотнями сообщений: обновляем
+            # строку состояния не чаще двух раз в секунду.
+            if now - last_log_time < 0.5:
+                return
+            last_log_time = now
+            self._queue.put(
+                ("stage", short_path(str(message), 90))
+            )
 
         for index, path in enumerate(files):
             if self._stop_event.is_set():
@@ -518,12 +545,22 @@ class RecognitionPage(tk.Frame):
                     ))
                     continue
 
-                def log(message, idx=index):
-                    self._queue.put(("log", idx, str(message)))
-
                 result = self.analyzer.process(
-                    path, source_path=resolved, log=log,
+                    path,
+                    source_path=resolved,
+                    log=log,
+                    cancel_event=self._stop_event,
                 )
+
+                # После отмены не сохраняем текущий результат, чтобы
+                # база не пополнялась «в фоне» после нажатия «Стоп».
+                if self._stop_event.is_set() or result.status == STATUS_CANCELLED:
+                    cancelled += 1
+                    self._queue.put((
+                        "step", index, "Остановлено", result,
+                        "cancelled", None, False,
+                    ))
+                    break
 
                 if result.status == STATUS_RECOGNIZED:
                     recognized += 1
@@ -579,6 +616,7 @@ class RecognitionPage(tk.Frame):
             {
                 "recognized": recognized,
                 "saved": saved,
+                "cancelled": cancelled,
                 "stopped": self._stop_event.is_set(),
                 "total": len(files),
             },
@@ -589,15 +627,35 @@ class RecognitionPage(tk.Frame):
     # =================================================================
 
     def _poll_queue(self):
-        try:
-            while True:
-                event = self._queue.get_nowait()
-                self._handle_event(event)
-        except queue.Empty:
-            pass
+        """
+        Забирает события из очереди, но не блокирует интерфейс.
 
-        if self.is_running:
-            self.after(100, self._poll_queue)
+        Важно: цикл опроса перезапускается в finally даже при падении
+        обработчика. Раньше одно исключение в Tk-колбэке навсегда
+        останавливало опрос — рабочий поток продолжал писать в базу,
+        а таблица результатов больше не обновлялась.
+        """
+        self._poll_job = None
+        try:
+            for _ in range(120):
+                try:
+                    event = self._queue.get_nowait()
+                except queue.Empty:
+                    break
+
+                try:
+                    self._handle_event(event)
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    try:
+                        self.stage_label.configure(
+                            text=f"Ошибка обновления интерфейса: {exc}"
+                        )
+                    except Exception:
+                        pass
+        finally:
+            if self._polling or not self._queue.empty():
+                self._poll_job = self.after(60, self._poll_queue)
 
     def _handle_event(self, event):
         kind = event[0]
@@ -613,6 +671,7 @@ class RecognitionPage(tk.Frame):
             self._handle_step(event)
 
         elif kind == "fatal":
+            self._polling = False
             self.is_running = False
             self._finish_ui()
             self.app.set_busy(False)
@@ -624,11 +683,18 @@ class RecognitionPage(tk.Frame):
             )
 
         elif kind == "done":
+            self._polling = False
             self.is_running = False
             self._finish_ui()
             info = event[1]
+            cancelled = info.get("cancelled", 0)
             if info["stopped"]:
-                self.stage_label.configure(text="Обработка остановлена пользователем")
+                self.stage_label.configure(
+                    text=(
+                        f"Остановлено: обработано {self._processed_ok} "
+                        f"из {info['total']} файлов."
+                    )
+                )
                 self.app.set_busy(False, "Обработка остановлена")
             else:
                 self.stage_label.configure(
@@ -641,11 +707,19 @@ class RecognitionPage(tk.Frame):
                     False,
                     f"Обработано файлов: {info['total']}",
                 )
+
+            if cancelled:
+                self.app.set_status_text(
+                    "Обработка остановлена, текущий файл не сохранён"
+                )
             self.app.refresh_global()
 
     def _handle_step(self, event):
         (_, index, status_text, payload, tag, vehicle_id, is_new) = event[:7]
         error = event[7] if len(event) > 7 else None
+
+        if index < 0 or index >= len(self.files):
+            return
 
         if self.queue_tree.exists(str(index)):
             self.queue_tree.item(

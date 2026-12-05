@@ -50,6 +50,7 @@ BY_PLATE_MASKS = [
 STATUS_RECOGNIZED = "recognized"
 STATUS_NO_PLATE = "no_plate"
 STATUS_UNRECOGNIZED = "unrecognized"
+STATUS_CANCELLED = "cancelled"
 STATUS_ERROR = "error"
 
 
@@ -226,7 +227,9 @@ class PlateAnalyzer:
 
         self.plate_detector = PlateDetector()
         self.ocr = OCRRecognizer()
-        self.debug_ocr = RapidOCR()
+        # Используем один и тот же экземпляр RapidOCR: второй экземпляр
+        # загружал те же ONNX-модели и заметно увеличивал время старта.
+        self.debug_ocr = self.ocr.ocr
         self.background_detector = PlateBackgroundDetector()
         self.temporary_detector = TemporaryPlateDetector()
         self.belarus_classifier = BelarusClassifier()
@@ -243,10 +246,12 @@ class PlateAnalyzer:
     # ПУБЛИЧНЫЙ API
     # =====================================================
 
-    def process(self, image_path, source_path=None, log=None):
+    def process(self, image_path, source_path=None, log=None, cancel_event=None):
         """
         Анализирует одну фотографию.
 
+        cancel_event — threading.Event; если он установлен, обработка
+        прерывается между этапами и возвращается статус cancelled.
         Возвращает AnalysisResult. Исключения не пробрасываются:
         ошибка сохраняется в поле error.
         """
@@ -260,14 +265,24 @@ class PlateAnalyzer:
             if log is not None:
                 log(str(message))
 
+        def is_cancelled():
+            return cancel_event is not None and cancel_event.is_set()
+
         try:
+            if is_cancelled():
+                return AnalysisResult(
+                    status=STATUS_CANCELLED,
+                    image_path=str(image_path),
+                    source_path=source_path,
+                )
+
             self.load()
             with contextlib.ExitStack() as stack:
                 if not self.verbose:
                     stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
 
                 result = self._process_impl(
-                    image_path, source_path, emit, collected
+                    image_path, source_path, emit, collected, is_cancelled,
                 )
             result.log = messages
             return result
@@ -293,7 +308,23 @@ class PlateAnalyzer:
     # ОСНОВНОЙ ПАЙПЛАЙН
     # =====================================================
 
-    def _process_impl(self, image_path, source_path, emit, collected):
+    def _process_impl(
+        self, image_path, source_path, emit, collected, is_cancelled=None
+    ):
+        if is_cancelled is None:
+            def is_cancelled():
+                return False
+
+        def cancelled_result(crop_path=None, plate_color=None):
+            emit("Обработка отменена.")
+            return AnalysisResult(
+                status=STATUS_CANCELLED,
+                image_path=str(image_path),
+                source_path=source_path,
+                crop_path=str(crop_path) if crop_path else None,
+                plate_color=plate_color,
+            )
+
         emit(f"Фотография: {source_path}")
 
         image = self._imread(image_path)
@@ -302,11 +333,17 @@ class PlateAnalyzer:
 
         emit(f"Размер исходного фото: {image.shape[1]} x {image.shape[0]}")
 
+        if is_cancelled():
+            return cancelled_result()
+
         # -------------------------------------------------
         # DETECTION
         # -------------------------------------------------
         plate_result = self.plate_detector.detect(image)
         plate_crop = plate_result.get("crop")
+
+        if is_cancelled():
+            return cancelled_result()
 
         if plate_crop is None or plate_crop.size == 0:
             emit("Номер не найден.")
@@ -331,22 +368,33 @@ class PlateAnalyzer:
         emit(f"Цвет фона номера: {plate_color!r}")
 
         # -------------------------------------------------
-        # OCR VARIANTS & VALIDATION
+        # OCR
+        #
+        # Раньше здесь выполнялось 6–7 полных проходов OCR на каждое
+        # фото: исходное изображение, кроп, увеличенный кроп,
+        # бинаризация и отдельный debug-проход. Это главная причина
+        # медленной работы.
+        #
+        # Теперь один проход по кропу даёт и текст, и посимвольные
+        # боксы. Дополнительные проходы запускаются только как
+        # fallback, если номер не удалось определить.
         # -------------------------------------------------
-        original_detections = self.ocr.recognize(image)
-        crop_detections = self.ocr.recognize(plate_crop)
-        upscaled_detections = self.ocr._run_ocr(enlarged)
-        processed_crop = self.ocr._preprocess_for_ocr(enlarged)
-        processed_detections = self.ocr._run_ocr(processed_crop)
-
         debug_result = self.debug_ocr(
             plate_crop,
             return_word_box=True,
             return_single_char_box=True,
         )
         word_results = getattr(debug_result, "word_results", None)
-        two_line_text = reconstruct_two_line_plate(word_results)
+        crop_detections = self._detections_from_ocr_result(debug_result)
 
+        if not crop_detections:
+            # Debug-проход не дал текста — пробуем обычный OCR кропа.
+            crop_detections = self.ocr.recognize(plate_crop)
+
+        if is_cancelled():
+            return cancelled_result(crop_path, plate_color)
+
+        two_line_text = reconstruct_two_line_plate(word_results)
         two_line_variant = (
             [{
                 "text": two_line_text,
@@ -357,16 +405,52 @@ class PlateAnalyzer:
             else []
         )
 
-        all_variants = [
-            two_line_variant,
-            crop_detections,
-            upscaled_detections,
-            processed_detections,
-            original_detections,
-        ]
+        first_variants = [two_line_variant, crop_detections]
+        valid_detections = find_best_valid_detection(first_variants, log=emit)
 
-        valid_detections = find_best_valid_detection(all_variants, log=emit)
-        detections = valid_detections if valid_detections else crop_detections
+        upscaled_detections = []
+        processed_detections = []
+        original_detections = []
+
+        # Fallback 1: увеличенный кроп.
+        if valid_detections is None and not is_cancelled():
+            upscaled_detections = self.ocr._run_ocr(enlarged)
+            valid_detections = find_best_valid_detection(
+                [upscaled_detections], log=emit
+            )
+
+        # Fallback 2: кроп с локальным контрастом и бинаризацией.
+        if valid_detections is None and not is_cancelled():
+            processed_crop = self.ocr._preprocess_for_ocr(enlarged)
+            processed_detections = self.ocr._run_ocr(processed_crop)
+            valid_detections = find_best_valid_detection(
+                [processed_detections], log=emit
+            )
+
+        # Fallback 3: полный кадр. Самый дорогой проход, поэтому он
+        # выполняется только если по кропу вообще нет детекций.
+        if (
+            valid_detections is None
+            and not crop_detections
+            and not upscaled_detections
+            and not processed_detections
+            and not is_cancelled()
+        ):
+            original_detections = self.ocr.recognize(image)
+            valid_detections = find_best_valid_detection(
+                [original_detections], log=emit
+            )
+
+        if is_cancelled():
+            return cancelled_result(crop_path, plate_color)
+
+        detections = (
+            valid_detections
+            or crop_detections
+            or upscaled_detections
+            or processed_detections
+            or original_detections
+        )
 
         for detection in detections:
             emit(
@@ -374,6 +458,9 @@ class PlateAnalyzer:
                 f"{detection.get('text', 'N/A')}, "
                 f"уверенность {detection.get('confidence', 0.0):.2f}"
             )
+
+        if is_cancelled():
+            return cancelled_result(crop_path, plate_color)
 
         # -------------------------------------------------
         # TEMPORARY PLATE
@@ -397,6 +484,9 @@ class PlateAnalyzer:
 
         emit(f"Временный номер: {bool(temporary_result)}")
 
+        if is_cancelled():
+            return cancelled_result(crop_path, plate_color)
+
         # -------------------------------------------------
         # NORMALIZER
         # -------------------------------------------------
@@ -417,6 +507,9 @@ class PlateAnalyzer:
         country_code = normalized["country_code"]
         emit(f"Номер: {normalized['number']}")
         emit(f"Страна: {normalized['country']} ({country_code})")
+
+        if is_cancelled():
+            return cancelled_result(crop_path, plate_color)
 
         # -------------------------------------------------
         # ROUTER
@@ -483,6 +576,9 @@ class PlateAnalyzer:
                 if kz_candidate and kz_candidate.get("type") != "unknown":
                     result = kz_candidate
 
+        if is_cancelled():
+            return cancelled_result(crop_path, plate_color)
+
         if not result or result.get("type") == "unknown":
             emit("Номер не соответствует известному формату.")
             return AnalysisResult(
@@ -512,6 +608,33 @@ class PlateAnalyzer:
     # =====================================================
     # ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ
     # =====================================================
+
+    @staticmethod
+    def _detections_from_ocr_result(result):
+        """Преобразует результат RapidOCR в список детекций приложения."""
+        detections = []
+
+        txts = getattr(result, "txts", None)
+        boxes = getattr(result, "boxes", None)
+        if txts is None or boxes is None:
+            return detections
+
+        scores = getattr(result, "scores", None) or []
+
+        for box, text, score in zip(boxes, txts, scores):
+            if not text or not str(text).strip():
+                continue
+            try:
+                box_list = box.tolist()
+            except AttributeError:
+                box_list = box
+            detections.append({
+                "text": text,
+                "confidence": float(score),
+                "box": box_list,
+            })
+
+        return detections
 
     @staticmethod
     def _imread(path):
