@@ -18,9 +18,10 @@ from pathlib import Path
 
 import cv2
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_IMAGES_DIR = PROJECT_ROOT / "test_images"
-DEFAULT_CROPS_DIR = PROJECT_ROOT / "results" / "plate_detection"
+from app_paths import CROPS_DIR, IMAGES_DIR, MODELS_DIR, PROJECT_ROOT
+
+DEFAULT_IMAGES_DIR = IMAGES_DIR
+DEFAULT_CROPS_DIR = CROPS_DIR
 
 IMAGE_EXTENSIONS = {
     ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"
@@ -225,7 +226,9 @@ class PlateAnalyzer:
         )
         from recognition.common.plate_detector import PlateDetector
 
-        self.plate_detector = PlateDetector()
+        self.plate_detector = PlateDetector(
+            model_path=MODELS_DIR / "license-plate-finetune-v1n.pt"
+        )
         self.ocr = OCRRecognizer()
         # Используем один и тот же экземпляр RapidOCR: второй экземпляр
         # загружал те же ONNX-модели и заметно увеличивал время старта.

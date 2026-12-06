@@ -1,13 +1,10 @@
-
 import sqlite3
 from pathlib import Path
 
+from app_paths import DB_PATH
 
-DEFAULT_DB_PATH = (
-    Path(__file__).resolve().parent.parent
-    / "data"
-    / "plates.db"
-)
+
+DEFAULT_DB_PATH = DB_PATH
 
 
 class PlateDatabase:

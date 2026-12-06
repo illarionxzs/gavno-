@@ -12,6 +12,11 @@ screenshot*.png
 shot_crop.png
 data_seed_tmp.py
 
+build/
+dist/
+selfcheck.txt
+selftest.json
+
 .idea/
 .vscode/
 .DS_Store

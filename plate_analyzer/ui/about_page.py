@@ -8,6 +8,7 @@ import sys
 import tkinter as tk
 from pathlib import Path
 
+from app_paths import MODELS_DIR
 from processing.analyzer import DEFAULT_CROPS_DIR, DEFAULT_IMAGES_DIR, PROJECT_ROOT
 from storage.database import DEFAULT_DB_PATH
 
@@ -272,6 +273,7 @@ class AboutPage(tk.Frame):
         self.path_labels = {}
         for key, title, value in [
             ("root", "Папка проекта", PROJECT_ROOT),
+            ("models", "Модели", MODELS_DIR),
             ("db", "База данных", DEFAULT_DB_PATH),
             ("images", "Исходные фотографии", DEFAULT_IMAGES_DIR),
             ("crops", "Вырезанные номера", DEFAULT_CROPS_DIR),
@@ -335,7 +337,7 @@ class AboutPage(tk.Frame):
             ok, version = self._module_info(module, dist)
             self._set_row(key, ok, version)
 
-        model_dir = PROJECT_ROOT / "models" / "license_plate"
+        model_dir = MODELS_DIR
         primary = model_dir / "license-plate-finetune-v1n.pt"
         alternative = model_dir / "best.pt"
 
