@@ -44,6 +44,7 @@ class DatabasePage(tk.Frame):
         self._observations = []
         self._photo = None
         self._search_job = None
+        self._country_values = dict(COUNTRY_FILTERS)
 
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
@@ -312,6 +313,27 @@ class DatabasePage(tk.Frame):
             self.after_cancel(self._search_job)
         self._search_job = self.after(350, self.refresh)
 
+    def _load_country_filters(self):
+        """Обновляет список стран из базы: распознаются не только BY/RU/KZ."""
+        mapping = {"Все страны": None}
+        try:
+            countries = self.db.get_statistics().get("countries", [])
+        except Exception:
+            countries = []
+
+        for row in countries:
+            code = row.get("country_code")
+            if not code:
+                continue
+            name = row.get("country") or code
+            mapping[f"{name} ({code})"] = code
+
+        self._country_values = mapping
+        current = self.country_var.get()
+        self.country_combo.configure(values=list(mapping.keys()))
+        if current not in mapping:
+            self.country_var.set("Все страны")
+
     def reset_filters(self):
         self.search_var.set("")
         self.country_var.set("Все страны")
@@ -320,7 +342,8 @@ class DatabasePage(tk.Frame):
 
     def refresh(self):
         search = self.search_var.get().strip()
-        country_code = COUNTRY_FILTERS.get(self.country_var.get())
+        self._load_country_filters()
+        country_code = self._country_values.get(self.country_var.get())
         vehicle_type = TYPE_FILTERS.get(self.type_var.get())
 
         selected_id = None
@@ -350,12 +373,13 @@ class DatabasePage(tk.Frame):
         for vehicle in self._vehicles:
             group_tag = "normal"
             if vehicle.get("vehicle_type") in (
-                "police", "military_special", "diplomatic",
+                "police", "military", "military_special", "diplomatic",
                 "consular", "diplomatic_trailer",
             ):
                 group_tag = "special"
             elif vehicle.get("vehicle_type") in (
                 "taxi", "transit", "temporary", "tractor",
+                "dealer", "testing", "professional", "custom", "racing",
             ):
                 group_tag = "service"
 

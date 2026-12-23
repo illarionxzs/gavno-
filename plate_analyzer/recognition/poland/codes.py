@@ -1,0 +1,55 @@
+﻿"""Коды повятов Польши (2-3 буквы) — для проверки польских номеров.
+
+Список снят с таблицы кодов в статье «Vehicle registration plates of
+Poland». Без него любой европейский номер вида «AB 12345» проходил
+за польский: «AB» — это не существующий код повята.
+"""
+
+POLAND_COUNTY_CODES = frozenset({
+    'AE', 'BA', 'BAU', 'BB', 'BBI', 'BC', 'BD', 'BG', 'BGR', 'BHA', 'BI', 'BIA',
+    'BK', 'BKL', 'BL', 'BLM', 'BMN', 'BO', 'BP', 'BS', 'BSE', 'BSI', 'BSK', 'BSU',
+    'BT', 'BWM', 'BY', 'BZA', 'CA', 'CAL', 'CB', 'CBR', 'CBY', 'CC', 'CCH', 'CD',
+    'CE', 'CG', 'CGD', 'CGR', 'CH', 'CI', 'CIN', 'CLI', 'CM', 'CMG', 'CN', 'CNA',
+    'CO', 'CRA', 'CRY', 'CSE', 'CSW', 'CT', 'CTR', 'CTU', 'CU', 'CW', 'CWA', 'CWL',
+    'CZ', 'CZN', 'DB', 'DBA', 'DBL', 'DDZ', 'DGL', 'DGR', 'DJ', 'DJA', 'DJE', 'DKA',
+    'DKL', 'DL', 'DLB', 'DLE', 'DLU', 'DLW', 'DMI', 'DOA', 'DOL', 'DPL', 'DSR', 'DST',
+    'DSW', 'DTR', 'DW', 'DWL', 'DWR', 'DX', 'DZA', 'DZG', 'DZL', 'EB', 'EBE', 'EBR',
+    'ED', 'EG', 'EKU', 'EL', 'ELA', 'ELC', 'ELE', 'ELW', 'EOP', 'EP', 'EPA', 'EPD',
+    'EPI', 'EPJ', 'ERA', 'ERW', 'ES', 'ESI', 'ESK', 'ETM', 'EWE', 'EWI', 'EZD', 'EZG',
+    'FG', 'FGW', 'FKR', 'FMI', 'FNW', 'FSD', 'FSL', 'FSU', 'FSW', 'FWS', 'FZ', 'FZA',
+    'FZG', 'FZI', 'GA', 'GBY', 'GCH', 'GCZ', 'GD', 'GDA', 'GK', 'GKA', 'GKS', 'GKW',
+    'GLE', 'GMB', 'GN', 'GND', 'GO', 'GPU', 'GR', 'GS', 'GSL', 'GSP', 'GST', 'GSZ',
+    'GTC', 'GW', 'GWE', 'HA', 'HB', 'HC', 'HK', 'HM', 'HP', 'HS', 'HW', 'IK',
+    'JA', 'JE', 'JG', 'JR', 'KA', 'KB', 'KBC', 'KBR', 'KC', 'KCH', 'KD', 'KDA',
+    'KE', 'KF', 'KG', 'KGR', 'KH', 'KI', 'KJ', 'KK', 'KL', 'KLI', 'KM', 'KMI',
+    'KMY', 'KN', 'KNS', 'KNT', 'KO', 'KOL', 'KOS', 'KP', 'KPR', 'KR', 'KRA', 'KS',
+    'KSU', 'KT', 'KTA', 'KTT', 'KU', 'KV', 'KW', 'KWA', 'KWI', 'KX', 'KY', 'KZ',
+    'LA', 'LB', 'LBI', 'LBL', 'LC', 'LCH', 'LD', 'LE', 'LF', 'LG', 'LHR', 'LI',
+    'LJA', 'LKR', 'LKS', 'LL', 'LLB', 'LLE', 'LLU', 'LM', 'LN', 'LO', 'LOP', 'LPA',
+    'LPU', 'LRA', 'LRY', 'LS', 'LSW', 'LTM', 'LU', 'LUB', 'LW', 'LWL', 'LZ', 'LZA',
+    'MO', 'NA', 'NBA', 'NBR', 'NDZ', 'NE', 'NEB', 'NEL', 'NGI', 'NGO', 'NIL', 'NKE',
+    'NLI', 'NMR', 'NNI', 'NNM', 'NO', 'NOE', 'NOG', 'NOL', 'NOS', 'NPI', 'NS', 'NSZ',
+    'NWE', 'OB', 'OD', 'OE', 'OGL', 'OK', 'OKL', 'OKR', 'OL', 'ON', 'ONA', 'ONY',
+    'OOL', 'OP', 'OPO', 'OPR', 'OR', 'OS', 'OST', 'OT', 'PA', 'PB', 'PC', 'PCH',
+    'PCT', 'PE', 'PGN', 'PGO', 'PGS', 'PI', 'PJA', 'PK', 'PKA', 'PKE', 'PKL', 'PKN',
+    'PKO', 'PKR', 'PKS', 'PL', 'PLE', 'PM', 'PMI', 'PN', 'PNT', 'PO', 'POB', 'POS',
+    'POT', 'POZ', 'PP', 'PPL', 'PR', 'PRA', 'PSE', 'PSL', 'PSR', 'PSZ', 'PT', 'PTU',
+    'PU', 'PW', 'PWA', 'PWL', 'PWR', 'PY', 'PZ', 'PZL', 'RA', 'RBI', 'RBR', 'RD',
+    'RDE', 'RE', 'RJA', 'RJS', 'RK', 'RKL', 'RKR', 'RLA', 'RLE', 'RLS', 'RLU', 'RMI',
+    'RNI', 'RO', 'RP', 'RPR', 'RPZ', 'RRS', 'RSA', 'RSR', 'RST', 'RT', 'RTA', 'RW',
+    'RZ', 'RZE', 'SA', 'SB', 'SBE', 'SBI', 'SBL', 'SC', 'SCI', 'SCZ', 'SD', 'SE',
+    'SF', 'SG', 'SGL', 'SH', 'SI', 'SJ', 'SJZ', 'SK', 'SKL', 'SL', 'SLU', 'SM',
+    'SMI', 'SMY', 'SN', 'SO', 'SP', 'SPI', 'SPS', 'SR', 'SRB', 'SRC', 'SRS', 'ST',
+    'STA', 'STY', 'SU', 'SW', 'SWD', 'SY', 'SZ', 'SZA', 'SZO', 'SZY', 'TA', 'TB',
+    'TBU', 'TE', 'TG', 'TJE', 'TK', 'TKA', 'TKI', 'TKN', 'TLW', 'TN', 'TO', 'TOP',
+    'TOS', 'TPI', 'TSA', 'TSK', 'TST', 'TSZ', 'TU', 'TW', 'TY', 'UA', 'UB', 'UC',
+    'UD', 'UE', 'UG', 'UI', 'UJ', 'UK', 'VW', 'WA', 'WB', 'WBR', 'WC', 'WCI',
+    'WD', 'WE', 'WF', 'WG', 'WGM', 'WGR', 'WGS', 'WH', 'WI', 'WJ', 'WK', 'WKZ',
+    'WL', 'WLI', 'WLS', 'WM', 'WMA', 'WML', 'WN', 'WND', 'WO', 'WOR', 'WOS', 'WOT',
+    'WP', 'WPI', 'WPL', 'WPN', 'WPR', 'WPU', 'WPY', 'WPZ', 'WR', 'WRA', 'WS', 'WSC',
+    'WSE', 'WSI', 'WSK', 'WSZ', 'WT', 'WU', 'WV', 'WW', 'WWE', 'WWL', 'WWY', 'WX',
+    'WY', 'WZ', 'WZU', 'WZW', 'WZY', 'XD', 'YZ', 'ZA', 'ZBI', 'ZC', 'ZCH', 'ZDR',
+    'ZE', 'ZG', 'ZGL', 'ZGR', 'ZGY', 'ZK', 'ZKA', 'ZKL', 'ZKO', 'ZLO', 'ZM', 'ZMY',
+    'ZN', 'ZPL', 'ZPY', 'ZS', 'ZSD', 'ZSL', 'ZST', 'ZSW', 'ZSZ', 'ZWA',
+})
+

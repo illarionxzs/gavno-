@@ -228,6 +228,18 @@ class PlateDatabase:
                 """
             ).fetchall()
 
+            # Типы в разрезе стран — для отчётов по новым странам
+            # (Европа, Закавказье, Средняя Азия), где один и тот же
+            # тип знака может называться по-разному.
+            types = connection.execute(
+                """
+                SELECT country_code, country, vehicle_type, COUNT(*) AS count
+                FROM vehicles
+                GROUP BY country_code, country, vehicle_type
+                ORDER BY country_code, count DESC
+                """
+            ).fetchall()
+
             last_seen = connection.execute(
                 "SELECT MAX(last_seen) AS last_seen FROM vehicles"
             ).fetchone()["last_seen"]
@@ -238,6 +250,7 @@ class PlateDatabase:
             "countries": [dict(row) for row in countries],
             "regions": [dict(row) for row in regions],
             "vehicle_types": [dict(row) for row in vehicle_types],
+            "types": [dict(row) for row in types],
             "last_seen": last_seen,
         }
 

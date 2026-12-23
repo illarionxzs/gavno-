@@ -18,14 +18,42 @@ from pathlib import Path
 
 import cv2
 
+from recognition.asia_router import classify_asia, read_country_mark
+from recognition.common.eu_strip import (
+    has_eu_strip,
+    read_strip_code,
+    strip_code_from_detections,
+)
+from recognition.common.plate_types import TYPE_UNCLASSIFIED
+from recognition.country_router import choose_country_result
+from recognition.eu_router import classify_eu
+from recognition.text_selector import select_eu_plate
+
 from app_paths import CROPS_DIR, IMAGES_DIR, MODELS_DIR, PROJECT_ROOT
 
 DEFAULT_IMAGES_DIR = IMAGES_DIR
 DEFAULT_CROPS_DIR = CROPS_DIR
 
 IMAGE_EXTENSIONS = {
-    ".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".webp"
+    ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".bmp", ".tif", ".tiff", ".webp"
 }
+
+# Сохранять ли в базу номера, у которых не удалось определить страну.
+# Они пишутся с кодом «??», чтобы не терять распознанные знаки.
+SAVE_UNKNOWN_COUNTRY = True
+
+
+def _looks_like_plate(text: str) -> bool:
+    """Похож ли текст на номер, а не на обрывок надписи с рамки."""
+    cleaned = re.sub(r"[^A-Z0-9]", "", str(text or "").upper())
+
+    if not 5 <= len(cleaned) <= 9:
+        return False
+
+    has_letter = any("A" <= char <= "Z" for char in cleaned)
+    has_digit = any(char.isdigit() for char in cleaned)
+
+    return has_letter and has_digit
 
 # =========================================================
 # БЕЛОРУССКИЕ МАСКИ ДЛЯ СТРОГОЙ ВАЛИДАЦИИ
@@ -371,6 +399,19 @@ class PlateAnalyzer:
         emit(f"Цвет фона номера: {plate_color!r}")
 
         # -------------------------------------------------
+        # ЕВРО-ПОЛОСА
+        # Код страны на полосе — самый надёжный признак, поэтому читаем
+        # его до OCR номера: он помогает выбрать правильный блок текста
+        # и развести одинаковые форматы разных стран.
+        # -------------------------------------------------
+        has_strip = has_eu_strip(plate_crop)
+        strip_code = read_strip_code(plate_crop, self.ocr) if has_strip else None
+        emit(f"Полоса: {has_strip}, код страны: {strip_code!r}")
+
+        if is_cancelled():
+            return cancelled_result(crop_path, plate_color)
+
+        # -------------------------------------------------
         # OCR
         #
         # Раньше здесь выполнялось 6–7 полных проходов OCR на каждое
@@ -462,6 +503,65 @@ class PlateAnalyzer:
                 f"уверенность {detection.get('confidence', 0.0):.2f}"
             )
 
+        # Полоса мелкая и OCR по ней не пошёл, но сам проход по знаку
+        # мог прочитать код («F», «D», «NL») отдельным блоком внутри
+        # полосы — забираем его оттуда.
+        if has_strip and strip_code is None:
+            block_code = strip_code_from_detections(crop_detections, plate_crop)
+            if block_code:
+                strip_code = block_code
+                emit(f"[EU] Код страны из блока OCR внутри полосы: {block_code}")
+
+        # -------------------------------------------------
+        # ВЫБОР НОМЕРА СРЕДИ OCR-БЛОКОВ (для PL/LT/LV/EE)
+        #
+        # В кроп попадает рамка дилера: «Audi Tallinn», «www.audi.ee»,
+        # «Tel. 6112 000», «EST». normalize_detections склеивает всё
+        # в одну строку, и европейский номер в ней тонет. Поэтому
+        # ищем блок (или склейку соседних блоков), который целиком
+        # похож на номер PL/LT/LV/EE.
+        # -------------------------------------------------
+        eu_selected = select_eu_plate(
+            [
+                crop_detections,
+                upscaled_detections,
+                processed_detections,
+                original_detections,
+            ],
+            plate_color=plate_color,
+            strip_code=strip_code,
+        )
+
+        if eu_selected:
+            emit(
+                f"[EU-текст] {eu_selected['text']} "
+                f"из блоков {eu_selected['blocks']}"
+            )
+
+        # -------------------------------------------------
+        # КОД СТРАНЫ НА ЗНАКЕ (Закавказье / Средняя Азия)
+        #
+        # У Азербайджана, Грузии, Армении, Киргизии, Таджикистана,
+        # Узбекистана и Туркменистана нет синей евро-полосы, зато
+        # код страны напечатан прямо на знаке слева. Берём его из
+        # краевых OCR-блоков — это главный признак страны.
+        # -------------------------------------------------
+        asia_mark, asia_mark_text = (None, None)
+
+        if not has_strip:
+            for detection_set in (
+                crop_detections,
+                upscaled_detections,
+                processed_detections,
+            ):
+                asia_mark, asia_mark_text = read_country_mark(detection_set)
+                if asia_mark:
+                    emit(
+                        f"[ASIA] Код страны на знаке: "
+                        f"{asia_mark_text!r} -> {asia_mark}"
+                    )
+                    break
+
         if is_cancelled():
             return cancelled_result(crop_path, plate_color)
 
@@ -516,29 +616,102 @@ class PlateAnalyzer:
 
         # -------------------------------------------------
         # ROUTER
+        #
+        # 1) синяя евро-полоса — самый надёжный признак (PL/LT/LV/EE);
+        # 2) явный префикс/суффикс RU или KZ в OCR;
+        # 3) иначе Беларусь (основной датасет) -> Европа;
+        # 4) в конце — RU/KZ по маске, если всё выше не сработало.
         # -------------------------------------------------
-        if country_code == "RU":
-            result = self.russia_classifier.classify(
+        if has_strip and strip_code is None:
+            emit(
+                "[EU] Полоса есть, но код страны на ней не читается "
+                "(мелко/смазано) — страна определена только по формату."
+            )
+
+        # Для Европы берём номер, выбранный из OCR-блоков (без текста
+        # рамки), а не склейку всех блоков. Если выбрать не удалось —
+        # работаем как раньше, по нормализованной строке.
+        eu_number = (
+            eu_selected["text"]
+            if eu_selected
+            else normalized["raw_text"]
+        )
+
+        eu_result = classify_eu(
+            number=eu_number,
+            strip_code=strip_code,
+            plate_color=plate_color,
+        )
+
+        asia_result = classify_asia(
+            number=eu_number,
+            country_mark=asia_mark,
+            plate_color=plate_color,
+        )
+
+        if asia_result:
+            emit(
+                f"[ASIA-кандидат] {asia_result['country_code']} "
+                f"({asia_result.get('category_name')}), "
+                f"регион {asia_result.get('region') or '-'}, "
+                f"уверенность {asia_result.get('confidence')}"
+            )
+            if asia_result.get("ambiguous"):
+                emit(
+                    f"[ASIA-кандидат] Неоднозначно, ещё подходят: "
+                    f"{', '.join(asia_result.get('alternatives', []))}"
+                )
+
+        if eu_result:
+            emit(
+                f"[EU-кандидат] {eu_result['country_code']} "
+                f"({eu_result.get('category_name')}), "
+                f"уверенность {eu_result.get('confidence')}"
+            )
+            if eu_result.get("ambiguous"):
+                emit(
+                    f"[EU-кандидат] Неоднозначно, ещё подходят: "
+                    f"{', '.join(eu_result.get('alternatives', []))}"
+                )
+
+        result = None
+
+        # 1. Полоса на знаке. «Не классифицирован» (страна по полосе, но
+        #    формат незнакомый) приоритет не перебивает: сначала пробуем
+        #    опознать номер как BY/RU/KZ.
+        if (
+            has_strip
+            and eu_result is not None
+            and eu_result.get("type") != TYPE_UNCLASSIFIED
+        ):
+            result = eu_result
+
+        # Всё остальное собирают маршрутизаторы. Порядок и приоритеты
+        # описаны в recognition/country_router.py; здесь только вызов.
+        fallback_result = None
+
+        if country_code in ("RU", "KZ"):
+            national = (
+                self.russia_classifier
+                if country_code == "RU"
+                else self.kazakhstan_classifier
+            )
+            fallback_result = national.classify(
                 number=normalized["number"],
-                country_code="RU",
+                country_code=country_code,
                 plate_color=plate_color,
                 vehicle_type=None,
                 image=plate_crop,
                 detections=detections,
                 word_results=word_results,
             )
-        elif country_code == "KZ":
-            result = self.kazakhstan_classifier.classify(
-                number=normalized["number"],
-                country_code="KZ",
-                plate_color=plate_color,
-                vehicle_type=None,
-                image=plate_crop,
-                detections=detections,
-                word_results=word_results,
-            )
-        else:
-            result = self.belarus_classifier.classify(
+            if fallback_result and fallback_result.get("type") == "unknown":
+                fallback_result = None
+
+        # Беларусь — основной датасет: спрашиваем всегда, когда страна
+        # не задана явным кодом.
+        if fallback_result is None and not has_strip and asia_mark is None:
+            by_result = self.belarus_classifier.classify(
                 number=normalized["number"],
                 country_code=country_code or "BY",
                 temporary_detected=(
@@ -552,46 +725,70 @@ class PlateAnalyzer:
                 detections=detections,
                 word_results=word_results,
             )
+            if by_result and by_result.get("type") != "unknown":
+                fallback_result = by_result
 
-            if not result or result.get("type") == "unknown":
-                ru_candidate = self.russia_classifier.classify(
-                    number=normalized["number"],
-                    country_code="RU",
-                    plate_color=plate_color,
-                    vehicle_type=None,
-                    image=plate_crop,
-                    detections=detections,
-                    word_results=word_results,
-                )
-                if ru_candidate and ru_candidate.get("type") != "unknown":
-                    result = ru_candidate
+        # RU тоже может определиться по маске, если код страны в OCR
+        # не прочитался: его формат строже европейского.
+        if fallback_result is None and country_code is None and asia_mark is None:
+            ru_candidate = self.russia_classifier.classify(
+                number=normalized["number"],
+                country_code="RU",
+                plate_color=plate_color,
+                vehicle_type=None,
+                image=plate_crop,
+                detections=detections,
+                word_results=word_results,
+            )
+            if ru_candidate and ru_candidate.get("type") != "unknown":
+                fallback_result = ru_candidate
 
-            if not result or result.get("type") == "unknown":
-                kz_candidate = self.kazakhstan_classifier.classify(
-                    number=normalized["number"],
-                    country_code="KZ",
-                    plate_color=plate_color,
-                    vehicle_type=None,
-                    image=plate_crop,
-                    detections=detections,
-                    word_results=word_results,
-                )
-                if kz_candidate and kz_candidate.get("type") != "unknown":
-                    result = kz_candidate
+        if result is None:
+            result = choose_country_result(
+                number=eu_number,
+                asia_result=asia_result,
+                eu_result=eu_result,
+                fallback_result=fallback_result,
+                country_code=country_code,
+            )
 
         if is_cancelled():
             return cancelled_result(crop_path, plate_color)
 
         if not result or result.get("type") == "unknown":
-            emit("Номер не соответствует известному формату.")
-            return AnalysisResult(
-                status=STATUS_UNRECOGNIZED,
-                image_path=str(image_path),
-                source_path=source_path,
-                crop_path=str(crop_path),
-                plate_color=plate_color,
-                confidence=float(normalized.get("confidence", 0.0)),
-            )
+            # Последний шанс: номер прочитан, но страну определить не
+            # удалось. Не выбрасываем его — сохраняем с пометкой «??»,
+            # чтобы его можно было найти в базе и разобрать руками.
+            fallback_number = normalized["number"]
+
+            if SAVE_UNKNOWN_COUNTRY and _looks_like_plate(fallback_number):
+                result = {
+                    "number": fallback_number,
+                    "country": "Неизвестно",
+                    "country_code": "??",
+                    "type": TYPE_UNCLASSIFIED,
+                    "region_code": None,
+                    "region": None,
+                    "category": "UNKNOWN",
+                    "category_name": "Страна не определена",
+                    "confidence": 0.3,
+                    "ocr_corrected": False,
+                    "ocr_original": None,
+                }
+                emit(
+                    "[!] Страна не определена — сохраняю номер "
+                    f"«{fallback_number}» с кодом «??»"
+                )
+            else:
+                emit("Номер не соответствует известному формату.")
+                return AnalysisResult(
+                    status=STATUS_UNRECOGNIZED,
+                    image_path=str(image_path),
+                    source_path=source_path,
+                    crop_path=str(crop_path),
+                    plate_color=plate_color,
+                    confidence=float(normalized.get("confidence", 0.0)),
+                )
 
         emit(
             f"Классификация: {result.get('type')} / "

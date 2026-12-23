@@ -23,6 +23,14 @@ datas = [
         str(root / "models" / "license_plate" / "best.pt"),
         "models/license_plate",
     ),
+    (
+        str(root / "models" / "strip_code" / "model.pt"),
+        "models/strip_code",
+    ),
+    (
+        str(root / "models" / "strip_code" / "strip_classes.json"),
+        "models/strip_code",
+    ),
 ]
 
 # Модели, конфиги и словари RapidOCR / Ultralytics.

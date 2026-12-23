@@ -8,8 +8,13 @@ class OCRRecognizer:
         self.ocr = RapidOCR()
 
     def _run_ocr(self, image):
+        # use_det/use_cls передаём явно: RapidOCR запоминает прошлые
+        # параметры вызова, и после rec-only режима детектор остался бы выключен.
         result = self.ocr(
             image,
+            use_det=True,
+            use_cls=True,
+            use_rec=True,
             return_word_box=True,
             return_single_char_box=True,
         )
@@ -33,6 +38,41 @@ class OCRRecognizer:
                 "text": text,
                 "confidence": float(score),
                 "box": box.tolist(),
+            })
+
+        return detections
+
+    def _run_rec_only(self, image):
+        """Распознавание без детектора: для одиночных символов на полосе.
+
+        Детектор RapidOCR (DB) рассчитан на текстовые строки и на узкой
+        полосе с одной-тремя буквами часто не находит вообще ничего.
+        """
+        try:
+            result = self.ocr(
+                image,
+                use_det=False,
+                use_cls=False,
+                use_rec=True,
+            )
+        except TypeError:
+            return []
+
+        detections = []
+
+        if not result.txts:
+            return detections
+
+        scores = result.scores or [1.0] * len(result.txts)
+
+        for text, score in zip(result.txts, scores):
+            if not text or not str(text).strip():
+                continue
+
+            detections.append({
+                "text": str(text),
+                "confidence": float(score),
+                "box": None,
             })
 
         return detections

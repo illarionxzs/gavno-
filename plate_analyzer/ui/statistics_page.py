@@ -77,7 +77,7 @@ class StatisticsPage(tk.Frame):
         self.kpi_observations.grid(row=0, column=1, sticky="nsew", padx=(0, 12))
 
         self.kpi_government = KpiCard(
-            row, "Гос. службы", "0", "полиция, армия, дипкорпус",
+            row, "Гос. службы", "0", "милиция, армия, дипкорпус",
             accent=COLORS["purple"], icon="◆",
         )
         self.kpi_government.grid(row=0, column=2, sticky="nsew", padx=(0, 12))
@@ -309,7 +309,7 @@ class StatisticsPage(tk.Frame):
 
         self.special_note.configure(
             text=(
-                "Номера государственных служб: полиция, военные, "
+                "Номера государственных служб: милиция, военные, "
                 "дипломатические и консульские. Служебные и временные: "
                 "такси, транзит, временный ввоз. "
                 f"Всего специальных: {stats['special_count']} "

@@ -1,6 +1,11 @@
 import re
 
 
+# ВАЖНО: здесь только страны, код которых реально напечатан в тексте номера.
+# PL / LT / LV / EE сюда добавлять нельзя: у них код страны на синей полосе,
+# а не в номере. Иначе нормализатор срезал бы, например, латвийскую серию
+# «LV…» или польский код повята, начинающийся с «PL». Европейские страны
+# определяет recognition/eu_router.py (по полосе и по формату).
 COUNTRY_CODES = {
     "BY": "Беларусь",
     'RU': 'Россия'
@@ -241,65 +246,5 @@ if __name__ == "__main__":
         print("NORMALIZED:")
         print(result)
 
-# Импортируем ваш белорусский классификатор
-from recognition.belarus.classifier import BelarusClassifier
-
-# Создаем экземпляр классификатора глобально (или внутри функции)
-belarus_classifier = BelarusClassifier()
 
 
-def normalize_detections(
-    detections: list, image=None, word_results=None
-) -> dict | None:
-    """Главная функция нормализации."""
-
-    if not detections:
-        return None
-
-    # 1. Ищем отдельный код страны
-    country_code, country = extract_country_from_detections(detections)
-
-    # 2. Объединяем OCR-детекции
-    combined_text = merge_detections(detections)
-
-    if not combined_text:
-        return None
-
-    # 3. Если отдельного BY нет, ищем его внутри общей строки
-    if country_code is None:
-        country_code, country, combined_text = find_country_code(combined_text)
-
-    elif combined_text.startswith(country_code):
-        combined_text = combined_text[len(country_code):]
-
-    elif combined_text.endswith(country_code):
-        combined_text = combined_text[:-len(country_code)]
-
-    # Средняя уверенность OCR
-    confidences = [
-        float(detection["confidence"])
-        for detection in detections
-        if "confidence" in detection
-    ]
-    confidence = sum(confidences) / len(confidences) if confidences else 0.0
-
-    # Подключаем классификатор Беларуси
-    classification_result = belarus_classifier.classify(
-        number=combined_text,
-        country_code=country_code or "BY",
-        image=image,
-        word_results=word_results,
-        detections=detections,
-    )
-
-    return {
-        "raw_detections": detections,
-        "raw_text": combined_text,
-        "number": classification_result.get("number", combined_text),
-        "country_code": classification_result.get("country_code", country_code),
-        "country": classification_result.get("country", country),
-        "vehicle_type": classification_result.get("type"),
-        "region_code": classification_result.get("region_code"),
-        "region": classification_result.get("region"),
-        "confidence": confidence,
-    }
